@@ -46,6 +46,7 @@ if [ "$1" = commit ] && [ "${FAIL_COMMIT:-0}" = 1 ]; then exit 9; fi
 case "$1" in
 serve)
     [ "${FAIL_CLIENT:-0}" = 0 ] || exit 7
+    printf '%s\\n' "${ALISA_MINI1:-0}" "${ALISA_PCM_DEVICE:-}" > "$FIXTURE/model-environment"
     trap 'exit 0' TERM INT
     while [ ! -f "$FIXTURE/allow-ready" ]; do sleep .05; done
     printf '%s\n' "$$" > "$FIXTURE/served"
@@ -58,7 +59,8 @@ esac
 ''')
         binary.chmod(0o700)
         self.env = {**os.environ, 'PATH': str(self.tools), 'FIXTURE': str(self.root)}
-        for key in ('LD_PRELOAD', 'ALISA_ICE_BIND_ADDRESS', 'FAIL_PROFILE', 'FAIL_CLIENT', 'FAIL_COMMIT'):
+        for key in ('LD_PRELOAD', 'ALISA_ICE_BIND_ADDRESS', 'ALISA_MINI1', 'ALISA_PCM_DEVICE',
+                    'FAIL_PROFILE', 'FAIL_CLIENT', 'FAIL_COMMIT'):
             self.env.pop(key, None)
         self.processes = []
 
@@ -111,6 +113,33 @@ esac
         self.assertIn(b'requires setsid', error)
         self.assertFalse((self.runtime / 'monitor.pid').exists())
         self.assertFalse((self.root / 'profile-events').exists())
+
+    def test_confirmed_model_marker_selects_mini1_audio_parameters(self):
+        self.enable_setsid()
+        (self.base/'station-model').write_text('mini1\n')
+        (self.root/'allow-ready').touch()
+        process = self.launch()
+        output, error = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual((self.root/'model-environment').read_text().splitlines(),
+                         ['1', 'plughw:0,0'])
+
+    def test_legacy_installation_without_model_marker_uses_existing_audio_parameters(self):
+        self.enable_setsid()
+        (self.root/'allow-ready').touch()
+        process = self.launch()
+        output, error = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual((self.root/'model-environment').read_text().splitlines(), ['0', ''])
+
+    def test_other_model_marker_does_not_enable_mini1_parameters(self):
+        self.enable_setsid()
+        (self.base/'station-model').write_text('mini2\n')
+        (self.root/'allow-ready').touch()
+        process = self.launch()
+        output, error = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual((self.root/'model-environment').read_text().splitlines(), ['0', ''])
 
     def test_setsid_execution_failure_is_not_reported_as_started(self):
         failed = self.tools / 'setsid'

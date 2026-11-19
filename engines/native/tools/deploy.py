@@ -96,7 +96,7 @@ def main():
     with wave.open(stream,'wb') as f:f.setnchannels(1);f.setsampwidth(2);f.setframerate(16000);f.writeframes(bytes(16000*2*12))
     files={'launch.bridge.json':json.dumps(launch).encode(),'quasar.speech.json':json.dumps(quasar).encode(),
            'tts-asound.conf':b'</usr/share/alsa/alsa.conf>\npcm.alice_native_tts { type plug slave.pcm "default" }\n',
-           'focus-0.wav':stream.getvalue(),**native,
+           'focus-0.wav':stream.getvalue(),'station-model':(report['model']+'\n').encode(),**native,
            'licenses/sonic-LICENSE':(ROOT/'research/upstream/sonic/LICENSE').read_bytes()}
     for name,path in {
         'webrtc-LICENSE':'webrtc-neteq/LICENSE',

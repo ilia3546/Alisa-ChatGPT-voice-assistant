@@ -12,7 +12,7 @@ def native_paths():
     for name in manifest['files']:
         if Path(name).is_absolute() or '..' in Path(name).parts:raise RuntimeError('Некорректный manifest')
         paths.append(TOOLS+'/mark.so' if name=='mark.so' else NATIVE+'/'+name)
-    return paths+[NATIVE+'/'+name for name in ['launch.bridge.json','quasar.speech.json','tts-asound.conf']]+[TOOLS+'/'+name for name in ['vpn.sh','boot.sh','native-call.sh']]
+    return paths+[NATIVE+'/'+name for name in ['launch.bridge.json','quasar.speech.json','tts-asound.conf','station-model']]+[TOOLS+'/'+name for name in ['vpn.sh','boot.sh','native-call.sh']]
 
 def native_files(station,model=None):
     folder=ROOT/'assets/native';manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
@@ -33,6 +33,7 @@ def native_files(station,model=None):
     files[NATIVE+'/launch.bridge.json']=json.dumps(launch).encode()
     files[NATIVE+'/quasar.speech.json']=json.dumps(quasar).encode()
     files[NATIVE+'/tts-asound.conf']=b'</usr/share/alsa/alsa.conf>\npcm.alice_native_tts { type plug slave.pcm "default" }\n'
+    files[NATIVE+'/station-model']=((model or '')+'\n').encode()
     for name in ['vpn.sh','boot.sh','native-call.sh']:files[TOOLS+'/'+name]=(ROOT/'station'/name).read_bytes()
     return files
 

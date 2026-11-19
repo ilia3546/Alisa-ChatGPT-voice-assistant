@@ -87,6 +87,8 @@ class Mini3(unittest.TestCase):
     def test_real_bundle_has_standard_audio_and_scoped_display_helpers(self):
         station=Mock();station.text.side_effect=stock
         mini3=install.native_files(station,'bergamot');mini2=install.native_files(station,'mini2')
+        self.assertEqual(mini3.pop(runtime.NATIVE+'/station-model'),b'bergamot\n')
+        self.assertEqual(mini2.pop(runtime.NATIVE+'/station-model'),b'mini2\n')
         self.assertEqual(mini3,mini2)
         launch=json.loads(mini3[runtime.NATIVE+'/launch.bridge.json'])
         envs=[env for node in launch['nodes'] for task in node['tasks'] for env in task['envs']]

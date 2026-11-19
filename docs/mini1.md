@@ -49,7 +49,9 @@ python3 integrations/mini1/build.py
 
 ## Изолированные обходы Mini 1
 
-`run.sh` включает их только при совпадении Mini 1 identity:
+Установщик записывает подтверждённую модель в `station-model`. `run.sh`
+включает параметры Mini 1 по этому маркеру. Маркер входит в набор установки
+и восстанавливается вместе с программой при откате.
 
 - `/bin/true` как донор агента: на устройстве отсутствует aplay;
 - `ALISA_DISABLE_NATIVE_FOCUS=1`: старый AudioFilePlayer/focus handshake не работал;

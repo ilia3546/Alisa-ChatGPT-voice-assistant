@@ -98,8 +98,7 @@ case "${1:-}" in
         "$BASE/profile.sh" bridge
         (
             if [ -r "$BASE/runtime.env" ]; then . "$BASE/runtime.env"; fi
-            if tr '\000' '\n' < /proc/device-tree/compatible | grep -Eq '^amlogic,[[:space:]]*axg$' &&
-               grep -Eq '"deviceType"[[:space:]]*:[[:space:]]*"yandexmini"' /system/vendor/quasar/quasar.cfg; then
+            if [ "$(cat "$BASE/station-model" 2>/dev/null || true)" = mini1 ]; then
                 export ALISA_MINI1=1
                 export ALISA_AGENT_DONOR=/bin/true
                 # Explicit Mini 1 workarounds: focus protocol and STUN were not usable.
