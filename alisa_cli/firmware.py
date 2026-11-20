@@ -78,6 +78,13 @@ def inspect_identity(device_tree, pair, read_text):
         settings = json.loads(config)
     except (ValueError, TypeError):
         return report
-    if isinstance(settings, dict):
-        return classify(device_tree, pair, settings.get('deviceType'))
-    return report
+    if not isinstance(settings, dict):
+        return report
+    device_type = settings.get('deviceType')
+    common = settings.get('common')
+    if isinstance(common, dict) and 'deviceType' in common:
+        common_type = common['deviceType']
+        if 'deviceType' in settings and device_type != common_type:
+            return report
+        device_type = common_type
+    return classify(device_tree, pair, device_type)

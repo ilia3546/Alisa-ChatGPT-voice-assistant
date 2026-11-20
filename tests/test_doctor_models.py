@@ -104,6 +104,19 @@ class Models(unittest.TestCase):
   self.assertIsNone(classify('amlogic, axg',pair)['model'])
   self.assertIsNone(classify('amlogic, axg',pair,'otherdevice')['model'])
 
+ def test_mini1_device_type_from_quasar_common(self):
+  from alisa_cli.firmware import inspect_identity
+  pair=('a'*64,'b'*64)
+  report=inspect_identity('amlogic, axg\x00',pair,lambda command:'{"common":{"deviceType":"yandexmini"}}')
+  self.assertEqual(report['model'],'mini1')
+  self.assertEqual(report['firmware_status'],'unverified')
+
+ def test_conflicting_quasar_device_types_are_rejected(self):
+  from alisa_cli.firmware import inspect_identity
+  pair=('a'*64,'b'*64)
+  report=inspect_identity('amlogic, axg\x00',pair,lambda command:'{"deviceType":"other","common":{"deviceType":"yandexmini"}}')
+  self.assertEqual(report['firmware_status'],'unsupported-model')
+
  def test_mini1_bridge_is_rejected(self):
   from alisa_cli.firmware import classify
   pair=('a'*64,'b'*64)
