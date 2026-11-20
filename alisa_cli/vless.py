@@ -315,8 +315,10 @@ def auto_config(nodes,url=None):
 
 def xray_config(outbound):
     transport=outbound.get('transport',{});tls=outbound.get('tls',{})
-    stream={'network':'xhttp','security':'reality' if tls.get('reality',{}).get('enabled') else ('tls' if tls.get('enabled') else 'none'),
-            'xhttpSettings':{k:v for k,v in transport.items() if k!='type'}}
+    network=transport.get('type','tcp')
+    if network not in ('tcp','xhttp'):raise ValueError('Xray поддерживает TCP и XHTTP')
+    stream={'network':network,'security':'reality' if tls.get('reality',{}).get('enabled') else ('tls' if tls.get('enabled') else 'none')}
+    if network=='xhttp':stream['xhttpSettings']={k:v for k,v in transport.items() if k!='type'}
     if tls.get('enabled'):
         settings={'serverName':tls.get('server_name'),'fingerprint':tls.get('utls',{}).get('fingerprint','chrome')}
         if stream['security']=='reality':

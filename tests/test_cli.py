@@ -83,6 +83,13 @@ class ConfigTests(unittest.TestCase):
   self.assertIn('%%name',text);self.assertIn('bridge run',text);self.assertNotIn('enable --now',text)
 
 class VlessTests(unittest.TestCase):
+ def test_xray_accepts_tcp_reality_with_vision(self):
+  outbound=vless.parse_link(LINK);outbound['_engine']='xray'
+  profile=vless.core_config(outbound)['outbounds'][0]
+  stream=profile['streamSettings']
+  self.assertEqual(stream['network'],'tcp');self.assertNotIn('xhttpSettings',stream)
+  self.assertEqual(stream['realitySettings']['publicKey'],outbound['tls']['reality']['public_key'])
+  self.assertEqual(profile['settings']['vnext'][0]['users'][0]['flow'],'xtls-rprx-vision')
  def test_xhttp_uses_one_xray_with_manual_tun_routes(self):
   raw=LINK.replace('type=tcp','type=xhttp').replace('&flow=xtls-rprx-vision','')+'&path=%2Fgpt&mode=auto&extra=%7B%22xmux%22%3A%7B%22maxConnections%22%3A2%7D%7D'
   outbound=vless.parse_link(raw);self.assertEqual(outbound['_engine'],'xray')
