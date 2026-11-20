@@ -4,8 +4,11 @@ from .state import ROOT,STYLES,STYLE_NAMES,LED_SCOPES,LED_SCOPE_NAMES
 from .ssh import Station
 from . import ui,runtime
 
-def label(style):
-    return 'Пульсация: '+STYLE_NAMES[style[6:]].lower() if style.startswith('pulse-') else STYLE_NAMES[style]
+def label(style,model=None):
+    pulse=style.startswith('pulse-')
+    color=style.removeprefix('pulse-')
+    name='Оранжевый' if model=='mini1' and color=='red' else STYLE_NAMES[color]
+    return 'Пульсация: '+name.lower() if pulse else name
 
 def choose_scope(config):
     return ui.select('Когда показывать выбранную подсветку?',
@@ -100,7 +103,8 @@ def choose(config):
     if not supports_lighting(config.get('model')):
         ui.note(LIGHTING_UNAVAILABLE)
         return 'off'
-    if not ui.interactive():return ui.select('Подсветка',[(label(style),style) for style in STYLES],default=config['led'])
+    if config.get('model')=='mini1' or not ui.interactive():
+        return ui.select('Подсветка',[(label(style,config.get('model')),style) for style in STYLES],default=config['led'])
     demo=Preview(config);chosen=[]
     def accept(value):
         if value!='back':chosen.append(value)

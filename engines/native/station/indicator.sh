@@ -27,8 +27,9 @@ if [ -z "${ALICE_LED_ROOT:-}" ] && [ ! -e "$LED:red:ring1" ]; then
         LED=/sys/class/leds/mini2
     fi
 fi
-# Mini 1 has no supported GPT LED backend; acknowledge without hardware writes.
 if [ "${ALISA_MINI1:-0}" = 1 ]; then
+    mini1_backend="${0%/*}/bin/mini1-indicator"
+    if [ -x "$mini1_backend" ]; then exec "$mini1_backend"; fi
     while IFS= read -r task_led_command; do
         case "$task_led_command" in F\ *) printf 'FRAME\n' ;; B) printf 'BLUE\n' ;; esac
     done

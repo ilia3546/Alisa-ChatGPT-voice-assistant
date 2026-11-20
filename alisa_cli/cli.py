@@ -3,7 +3,7 @@ from .state import ROOT,MODES,STYLES,STYLE_NAMES,LED_SCOPES,VOICES,load,save,val
 from . import doctor,network,runtime,autostart,accounts,vpn
 from . import ui,ssh_setup
 from . import __version__,updates
-from .firmware import apply_model,supports_lighting,LIGHTING_UNAVAILABLE
+from .firmware import apply_model,supports_lighting,supports_pause_lighting,LIGHTING_UNAVAILABLE
 if sys.platform=='win32':MODES=('native',)
 
 NAMES={'native':'Нативный — обработка на колонке, ПК после установки не нужен',
@@ -411,6 +411,7 @@ def _main(argv=None):
             if args.operation=='led-scope' or args.led_scope:
                 if mode!='native':raise ValueError('Режим подсветки настраивается для нативного режима')
                 if not supports_lighting(config.get('model')):raise ValueError(LIGHTING_UNAVAILABLE)
+                if not supports_pause_lighting(config.get('model')):raise ValueError('Для этой модели доступна подсветка только во время ответа GPT.')
                 from . import lighting
                 previous=copy.deepcopy(config)
                 config['led_scope']=args.led_scope or lighting.choose_scope(config)
@@ -423,6 +424,8 @@ def _main(argv=None):
                 stun_settings(config,args.operation)
             elif args.operation in ('listen-on','listen-off'):
                 if mode!='native':raise ValueError('Подсветка в паузах настраивается для нативного режима')
+                if args.operation=='listen-on' and not supports_pause_lighting(config.get('model')):
+                    raise ValueError('Для этой модели доступна подсветка только во время ответа GPT.')
                 previous=copy.deepcopy(config);config['listen_led']=args.operation=='listen-on'
                 save_preferences(config,previous)
                 ui.note('Подсветка в паузах GPT '+('включена.' if config['listen_led'] else 'выключена.'))

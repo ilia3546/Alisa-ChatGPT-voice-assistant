@@ -41,7 +41,11 @@ WARNING=('Эта сборка прошивки ещё не проверена. �
 
 
 def supports_lighting(model):
-    return model is None or model in BUILDS and model!='mini1'
+    return model is None or model == 'mini1' or model in BUILDS
+
+
+def supports_pause_lighting(model):
+    return model != 'mini1' and supports_lighting(model)
 
 
 def apply_model(config,model):

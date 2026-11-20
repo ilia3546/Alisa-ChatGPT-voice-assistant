@@ -67,7 +67,8 @@ def profiles(launch,quasar,model=None):
 def mini1_payload(binary):
     """Require client and adapter from the same verified, rebuilt package."""
     package = ROOT.parents[1]/'assets/native'
-    names = {'bin/alisa-standalone': binary, 'volume-libs/libasound.so.2': package/'volume-libs/libasound.so.2'}
+    names = {'bin/alisa-standalone': binary, 'bin/mini1-indicator': package/'bin/mini1-indicator',
+             'indicator.sh': package/'indicator.sh', 'volume-libs/libasound.so.2': package/'volume-libs/libasound.so.2'}
     try:
         manifest = json.loads((package/'manifest.json').read_text(encoding='utf-8'))
         files = {name: path.read_bytes() for name, path in names.items()}
@@ -77,7 +78,7 @@ def mini1_payload(binary):
         ):
             raise ValueError('Incomplete or mismatched Mini 1 package')
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise RuntimeError('Mini 1 requires a rebuilt ARMhf/glibc 2.23 package with a matching volume adapter') from error
+        raise RuntimeError('Mini 1 requires a rebuilt ARMhf/glibc 2.23 package with a matching volume adapter and ring handler') from error
     return files
 
 
@@ -107,7 +108,8 @@ def main():
         'abseil-LICENSE':'abseil-cpp/LICENSE',
     }.items():files['licenses/'+name]=(ROOT/'research/upstream'/path).read_bytes()
     for name in ['native_agent','vqe_tap','tts_gate','mute_gpio']:files[name+'.so']=(ROOT/'build'/(name+'.so')).read_bytes()
-    for name in ['profile.sh','indicator.sh','run.sh','clock-eyes.sh','clock-display.sh','clock-isolation.sh','midi-clock.sh']:files[name]=(ROOT/'station'/name).read_bytes()
+    for name in ['profile.sh','indicator.sh','run.sh','clock-eyes.sh','clock-display.sh','clock-isolation.sh','midi-clock.sh']:
+        if name not in files:files[name]=(ROOT/'station'/name).read_bytes()
     if args.include_login:files['state/web-session.json']=(ROOT/'state/web-session.json').read_bytes()
     volume_dir=f' {BASE}/volume-libs' if report['model']=='mini1' else ''
     ssh(args.host,f'umask 077; mkdir -p {BASE}/bin {BASE}/state {BASE}/licenses{volume_dir}; chmod 700 {BASE} {BASE}/state')

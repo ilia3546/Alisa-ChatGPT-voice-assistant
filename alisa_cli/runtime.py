@@ -2,7 +2,7 @@ import json,os,shlex,subprocess,sys,time
 from .state import HOME,ROOT,load,save,write_private,command_file
 from .ssh import Station,check_result
 from .errors import PublicError
-from .firmware import supports_lighting
+from .firmware import supports_lighting,supports_pause_lighting
 NATIVE='/data/opt/alisa-standalone'
 TOOLS='/data/opt/alisa-cli'
 
@@ -70,11 +70,12 @@ def native_environment(config):
     return ('\n'.join(lines)+'\n').encode()
 
 def listening_preference(config):
-    return b'1\n' if supports_lighting(config.get('model')) and config.get('listen_led',False) and config['led']!='off' else b'0\n'
+    return b'1\n' if supports_pause_lighting(config.get('model')) and config.get('listen_led',False) and config['led']!='off' else b'0\n'
 
 def lighting_scope_preference(config):
-    scope=config.get('led_scope','speaking')
-    style=config['led'] if supports_lighting(config.get('model')) else 'off'
+    model=config.get('model')
+    scope=config.get('led_scope','speaking') if supports_pause_lighting(model) else 'speaking'
+    style=config['led'] if supports_lighting(model) else 'off'
     return (scope+' '+style+'\n').encode()
 
 def midi_display_preference(config):

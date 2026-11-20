@@ -12,7 +12,8 @@ from engines.native.tools import deploy
 
 class Mini1Port(unittest.TestCase):
     def package(self, root):
-        files = {'bin/alisa-standalone': b'client', 'volume-libs/libasound.so.2': b'adapter'}
+        files = {'bin/alisa-standalone': b'client', 'bin/mini1-indicator': b'indicator',
+                 'indicator.sh': b'script', 'volume-libs/libasound.so.2': b'adapter'}
         package = root/'assets/native'
         for name, data in files.items():
             path = package/name
@@ -158,7 +159,8 @@ class Mini1Port(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             package = root/'assets/native'
-            files = {'bin/alisa-standalone': b'client', 'volume-libs/libasound.so.2': b'adapter'}
+            files = {'bin/alisa-standalone': b'client', 'bin/mini1-indicator': b'indicator',
+                     'indicator.sh': b'script', 'volume-libs/libasound.so.2': b'adapter'}
             for name, data in files.items():
                 path = package/name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,11 +175,12 @@ class Mini1Port(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'matching volume adapter'):
                     deploy.mini1_payload(binary)
 
-    def test_model_is_saved_without_offering_unsupported_lighting(self):
+    def test_mini1_supports_lighting_during_replies(self):
         config={}
         firmware.apply_model(config,'mini1')
         self.assertEqual(config['model'],'mini1')
-        self.assertFalse(firmware.supports_lighting('mini1'))
+        self.assertTrue(firmware.supports_lighting('mini1'))
+        self.assertFalse(firmware.supports_pause_lighting('mini1'))
         self.assertTrue(firmware.supports_lighting('yandexmidi'))
 
     def test_original_bundle_cannot_silently_install_mini1(self):

@@ -21,4 +21,7 @@ for name in ['native_agent','vqe_tap','tts_gate','mute_gpio']:
     symbols=subprocess.check_output(['readelf','-Ws',str(ROOT/'build'/(name+'.so'))],text=True)
     if any(' UND ' in line and '__aeabi_' in line for line in symbols.splitlines()):
         raise RuntimeError('Preload requires an unavailable ARM compiler runtime')
-print('Four ARMhf preloads built.')
+zig=ROOT/'toolchains/zig-x86_64-linux-0.14.1/zig'
+subprocess.run([str(zig),'cc','-target','arm-linux-gnueabihf.2.23','-O2','-Wall','-Wextra',
+    str(ROOT/'station/mini1_indicator.c'),'-o',str(ROOT/'build/mini1-indicator')],check=True)
+print('Four ARMhf preloads and the Mini 1 ring handler built.')

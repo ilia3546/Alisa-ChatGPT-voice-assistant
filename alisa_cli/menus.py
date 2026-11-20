@@ -1,8 +1,8 @@
 """Compact management pages with immediate hints and cached device reads."""
 import time
-from .state import load,STYLE_NAMES,LED_SCOPE_NAMES
+from .state import load,LED_SCOPE_NAMES
 from . import ui
-from .firmware import supports_lighting,LIGHTING_UNAVAILABLE,MODEL_NAMES
+from .firmware import supports_lighting,supports_pause_lighting,LIGHTING_UNAVAILABLE,MODEL_NAMES
 
 TITLES={'main':'Нативный режим','settings':'Настройки','lighting':'Подсветка','account':'Аккаунт ChatGPT',
         'vpn':'VPN / VLESS','service':'Установка и обслуживание','checks':'Проверки','autostart':'Автозапуск','updates':'Обновления'}
@@ -25,7 +25,9 @@ def entries(mode,page,config=None):
         values.append(('Установка и обслуживание','@service'))
     elif page=='settings':
         values=[('Голосовые фразы',('settings','phrases'))]
-        if supports_lighting(config.get('model')):values.append(('Подсветка','@lighting' if mode=='native' else ('settings','led')))
+        if supports_lighting(config.get('model')):
+            has_lighting_menu=mode=='native' and supports_pause_lighting(config.get('model'))
+            values.append(('Подсветка','@lighting' if has_lighting_menu else ('settings','led')))
         if mode=='native':
             if config.get('model') in ('bergamot','cucumber'):values.append(('Дисплей GPT',('settings','display')))
             values.append(('Голос GPT',('voice',None)))
@@ -92,8 +94,8 @@ def run(mode,execute,start_page='main'):
     def phrase_summary():return '\n'.join('Алиса, '+text for text in configuration['phrases'].values())
     def led_name():
         if not supports_lighting(configuration.get('model')):return LIGHTING_UNAVAILABLE
-        style=configuration['led']
-        return ('Пульсация: '+STYLE_NAMES[style[6:]].lower()) if style.startswith('pulse-') else STYLE_NAMES[style]
+        from .lighting import label
+        return label(configuration['led'],configuration.get('model'))
     def auto_summary():
         text='Автозапуск GPT: '+('включён' if configuration['autostart'] else 'выключен')
         if mode=='native' and configuration['vpn'].get('enabled'):text+='\nАвтозапуск VLESS: '+('включён' if configuration['vpn'].get('autostart') else 'выключен')

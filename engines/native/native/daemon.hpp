@@ -95,16 +95,16 @@ class VoiceDaemon {
             // Close an early-failed PeerConnection before returning the device
             // to Alice; no callbacks from this call should outlive cleanup.
             if(active)active->stop();
-            {std::lock_guard<std::mutex> lock(mutex);call.reset();}
+            {std::lock_guard<std::mutex> lock(mutex);call.reset();indicator.reset();}
             active.reset();
+            if(light){light->send("0\n");light->finish();}
+            if(indicator_reader.joinable())indicator_reader.join();
             if(agent)agent->idle();
             bool cue=false;
             {
-                std::lock_guard<std::mutex> lock(mutex);call.reset();indicator.reset();phase="idle";
+                std::lock_guard<std::mutex> lock(mutex);phase="idle";
                 cue=requests.empty();
             }
-            if(light){light->send("0\n");light->finish();}
-            if(indicator_reader.joinable())indicator_reader.join();
             if(cue)close_cue();
         }
         if(agent)agent->idle();

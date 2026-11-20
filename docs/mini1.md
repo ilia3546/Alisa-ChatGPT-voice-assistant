@@ -57,7 +57,7 @@ python3 integrations/mini1/build.py
 - `ALISA_DISABLE_NATIVE_FOCUS=1`: старый AudioFilePlayer/focus handshake не работал;
 - `ALISA_DISABLE_STUN=1`: STUN gathering зависал на проверенной сети;
 - ALSA `plughw:0,0`, Quasar library path и mute shim;
-- `ALISA_MINI1=1`: LED helper подтверждает команды без записи в чужой backend;
+- `ALISA_MINI1=1` выбирает обработчик кольца SN3236. Подсветка работает во время ответа GPT. Красный пресет и его пульсация отображаются оранжевым, красный сигнал отключённых микрофонов сохраняется;
 - `ALISA_VOLUME_FILE=/data/quasar/last_vendor_volume`: громкость прямого PCM.
 
 Адаптер `volume-libs/libasound.so.2` передаёт PCM-вызовы настоящей библиотеке
