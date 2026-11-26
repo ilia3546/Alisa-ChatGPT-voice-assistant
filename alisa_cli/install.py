@@ -5,6 +5,7 @@ from .ssh import Station
 from .doctor import require
 from .runtime import NATIVE,TOOLS,status,stop,start,apply_settings
 from . import ui
+from .firmware import supports_split_wake
 
 def native_paths():
     manifest=json.loads((ROOT/'assets/native/manifest.json').read_text(encoding='utf-8'))
@@ -19,6 +20,8 @@ def native_files(station,model=None):
     if model=='mini1' and ('mini1' not in manifest.get('model','').split('+') or
                           not {'bin/alisa-standalone','bin/mini1-indicator','indicator.sh','volume-libs/libasound.so.2'} <= manifest['files'].keys()):
         raise RuntimeError('Для Мини 1 нужен заново собранный пакет ARMhf/glibc 2.23 с адаптером громкости и обработчиком кольца.')
+    if supports_split_wake(model) and manifest.get('split_wake_revision')!=1:
+        raise RuntimeError('Для отдельного вызова Мини 1 и Лайт 1 нужен пакет с поддержкой alisa wake. Пересоберите нативный комплект.')
     files={}
     for name,digest in manifest['files'].items():
         if Path(name).is_absolute() or '..' in Path(name).parts:raise RuntimeError('Некорректный manifest')

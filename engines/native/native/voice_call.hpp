@@ -1,4 +1,5 @@
 #pragma once
+#include "mini1_mic.hpp"
 #include "common.hpp"
 #include "web_auth.hpp"
 #include "alsa.hpp"
@@ -19,18 +20,22 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <thread>
+#include <vector>
 #include <sys/socket.h>
 #include <sys/un.h>
 
 struct CallOptions {
     std::string voice="cove",device="default",microphone;
     std::string conversation_id,parent_message_id,voice_session_id;
+    fs::path wake_cue_pcm;
     std::string synthetic_text="Проверка экспериментального клиента. Ответь одним словом: готово.";
     std::string expected_reply="готов";
-    bool probe=false;
+    bool probe=false,local_wake=false;
+    std::function<bool()> microphone_enabled;
 #ifdef ALISA_TRANSPORT_STUDY
     bool normal_speed=false,correct_receiver_reports=false;
 #endif
@@ -50,12 +55,15 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
     std::mutex mutex;
     std::mutex callback_mutex;bool accept_updates=true;
     std::condition_variable changed;
-    std::atomic<bool> stop_requested{false},gathered{false},channel_open{false},failed{false};
+    std::atomic<bool> stop_requested{false},gathered{false},channel_open{false},failed{false},normal_hangup{false};
     std::atomic<bool> assistant_seen{false},probe_reply_match{false};
     std::atomic<bool> is_speaking{false};
+    std::atomic<bool> is_thinking{false};
+    std::atomic<bool> reply_announced{false};
     std::atomic<bool> flush_output{false};
     std::map<std::string,unsigned int> event_types;
     std::string caption_role,probe_caption;
+    std::string last_user_message,last_assistant_message;
     VoiceServerState server_state;
     std::atomic<rtc::PeerConnection::State> peer_state{rtc::PeerConnection::State::New};
     std::atomic<rtc::PeerConnection::IceState> ice_state{rtc::PeerConnection::IceState::New};
@@ -94,12 +102,26 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
     std::atomic<unsigned int> max_receive_lock_us{0},max_publish_us{0};
 #endif
     std::atomic<bool> open_cue_played{false};
+    std::atomic<bool> stock_cue_played{false};
+    std::atomic<bool> waiting_for_user{false};
+    std::atomic<bool> microphone_started{false};
     std::atomic<unsigned int> microphone_frames{0},microphone_nonzero{0},muted_frames{0};
     std::map<int,unsigned int> sample_sizes;
     std::map<int,unsigned int> timestamp_steps;uint32_t last_timestamp=0;
     uint32_t source_ssrc=0;bool have_timestamp=false;
     json identity=json::object();
     json identity_shapes=json::object();
+    std::vector<short> read_wake_cue() const{
+        if(options.wake_cue_pcm.empty())return {};
+        constexpr size_t samples_per_block=960*2;
+        std::ifstream input(options.wake_cue_pcm,std::ios::binary|std::ios::ate);
+        const std::streamoff bytes=input.tellg();
+        if(bytes<=0||bytes>48000*2*2*2||bytes%(2*sizeof(short))!=0)return {};
+        size_t sample_count=static_cast<size_t>(bytes)/sizeof(short);
+        std::vector<short> samples((sample_count+samples_per_block-1)/samples_per_block*samples_per_block);
+        if(!input.seekg(0).read(reinterpret_cast<char *>(samples.data()),bytes))return {};
+        return samples;
+    }
     void publish(const json &values){
         std::lock_guard<std::mutex> lock(callback_mutex);
         if(accept_updates&&options.update){
@@ -133,8 +155,11 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
                 std::lock_guard<std::mutex> lock(mutex);
                 if(event_types.size()<64)++event_types[kind];
                 if(server_state.receive(kind,payload)){
-                    failed=true;changed.notify_all();return;
+                    normal_hangup=server_state.normal_hangup;
+                    if(!normal_hangup)failed=true;
+                    changed.notify_all();return;
                 }
+                if(kind=="state_update")is_thinking=server_state.last_state=="thinking";
                 if(options.probe){
                     std::function<void(const json &,const std::string &,int)> scan;
                     scan=[&](const json &node,const std::string &path,int depth){
@@ -164,7 +189,22 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
                     if(delta.contains("v")&&delta["v"].is_object()&&delta["v"].contains("message")){
                         auto msg=delta["v"]["message"];
                         if(msg.contains("author"))caption_role=msg["author"].value("role",std::string());
-                        if(caption_role=="assistant")assistant_seen=true;
+                        if(caption_role=="assistant"){
+                            assistant_seen=true;
+                            if(msg.contains("author")&&msg.contains("id")&&msg["id"].is_string()&&
+                               msg["id"]!=last_assistant_message){
+                                last_assistant_message=msg["id"].get<std::string>();
+                                if(is_thinking)reply_announced=true;
+                            }
+                        }
+                        if(microphone_started&&VoiceServerState::is_new_user_message(msg,options.parent_message_id)){
+                            if(msg["id"]!=last_user_message){
+                                last_user_message=msg["id"].get<std::string>();
+                                reply_announced=false;
+                                is_thinking=true;
+                            }
+                            waiting_for_user=false;
+                        }
                         if(msg.contains("id")&&(caption_role=="assistant"||caption_role=="user")){
                             identity["parent_message_id"]=msg["id"];updates["parent_message_id"]=msg["id"];
                         }
@@ -207,6 +247,7 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
         uint32_t ssrc=(uint32_t(p[8])<<24)|(uint32_t(p[9])<<16)|(uint32_t(p[10])<<8)|p[11];
         auto now=Clock::now();
         std::lock_guard<std::mutex> lock(mutex);
+        if(server_state.ended)return;
 #ifdef ALISA_TRANSPORT_STUDY
         max_receive_lock_us=std::max(max_receive_lock_us.load(),static_cast<unsigned int>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-now).count()));
 #endif
@@ -243,7 +284,10 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
         pc->onStateChange([weak](rtc::PeerConnection::State state){
             if(auto self=weak.lock()){
                 self->peer_state=state;
-                if(state==rtc::PeerConnection::State::Failed||state==rtc::PeerConnection::State::Closed){self->failed=true;self->changed.notify_all();}
+                if(state==rtc::PeerConnection::State::Failed||state==rtc::PeerConnection::State::Closed){
+                    if(!self->normal_hangup)self->failed=true;
+                    self->changed.notify_all();
+                }
             }
         });
         pc->onIceStateChange([weak](rtc::PeerConnection::IceState state){
@@ -272,18 +316,27 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
         pc->setLocalDescription();
     }
 public:
-    explicit VoiceCall(CallOptions settings):options(std::move(settings)){
+    explicit VoiceCall(CallOptions settings):options(std::move(settings)),waiting_for_user(options.local_wake){
 #ifdef ALISA_USE_NETEQ
         neteq.reset(alisa_neteq_create(80,600,-1));if(!neteq)throw std::runtime_error("neteq_init_failed");
 #endif
     }
     void stop(){stop_requested=true;changed.notify_all();std::lock_guard<std::mutex> lock(callback_mutex);accept_updates=false;}
     bool speaking()const{return is_speaking;}
-    void check(){relay_text("Проверка автономного клиента на колонке. Ответь только: автономный режим готов.");}
-    void interrupt(){
-        ++interruptions;
-        flush_output=true;
-        {std::lock_guard<std::mutex> lock(mutex);quiet_until=Clock::now()+std::chrono::milliseconds(150);}
+    bool thinking()const{return is_thinking;}
+    bool opened_by_local_wake()const{return options.local_wake;}
+    void check(){
+        waiting_for_user=false;
+        relay_text("Проверка автономного клиента на колонке. Ответь только: автономный режим готов.");
+    }
+    void interrupt(bool only_before_user_turn=false){
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(only_before_user_turn&&!waiting_for_user)return;
+            ++interruptions;
+            flush_output=true;
+            quiet_until=Clock::now()+std::chrono::milliseconds(150);
+        }
         if(dc&&dc->isOpen())dc->send(json{{"type","data_message"},{"data",json{{"type","action_request"},{"payload",{{"action","stop_speaking"}}}}.dump()}}.dump());
     }
     json stats(){
@@ -308,8 +361,11 @@ public:
             {"jitter_ms",static_cast<int>(playout.jitter_us/1000)},{"prefill_ms",playout.target_ms()},
             {"loop_overruns",loop_overruns.load()},{"max_encode_us",max_encode_us.load()},{"max_write_us",max_write_us.load()},
             {"open_cue_played",open_cue_played.load()},
+            {"stock_cue_played",stock_cue_played.load()},
+            {"waiting_for_user",waiting_for_user.load()},
             {"identity_shapes",identity_shapes},{"rss_kib",rss_kib()}};
         result["server_close"]=server_state.close;result["last_server_state"]=server_state.last_state;
+        result["normal_hangup"]=server_state.normal_hangup;
         result["connection"]={{"ice_state",ice_name(ice_state.load())},{"peer_state",peer_name(peer_state.load())},
             {"gathered",gathered.load()},{"data_channel_open",channel_open.load()}};
         if(options.probe)result["rtp_timing"]=playout.timing();
@@ -337,14 +393,23 @@ public:
 #endif
         return result;
     }
+    json finish(unsigned int underruns){
+        json result=stats();result["underruns"]=underruns;
+        result["success"]=!failed&&(normal_hangup?(!stop_requested&&!stopping):(audible_blocks>8&&assistant_seen));
+        {std::lock_guard<std::mutex> lock(mutex);result["identity"]=identity;
+            if(!server_state.error.empty())result["error"]=server_state.error;
+            if(options.probe)result["synthetic_caption"]=probe_caption;}
+        stop();pc->close();return result;
+    }
     json run(const json &auth){
         init();
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if(!changed.wait_for(lock,std::chrono::seconds(12),[&]{return gathered||failed||stop_requested||stopping;}))throw std::runtime_error("ice_gather_timeout");
+            if(!changed.wait_for(lock,std::chrono::seconds(12),[&]{return gathered||normal_hangup||failed||stop_requested||stopping;}))throw std::runtime_error("ice_gather_timeout");
         }
         if(failed||stop_requested||stopping){std::lock_guard<std::mutex> lock(mutex);
             throw std::runtime_error(server_state.error.empty()?"call_cancelled":server_state.error);}
+        if(normal_hangup)return finish(0);
         std::string sid=options.voice_session_id.empty()?random_id():options.voice_session_id;
         std::transform(sid.begin(),sid.end(),sid.begin(),[](unsigned char c){return std::toupper(c);});
         {std::lock_guard<std::mutex> lock(mutex);identity["voice_session_id"]=sid;}
@@ -361,10 +426,11 @@ public:
         pc->setRemoteDescription(rtc::Description(answer,"answer"));
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if(!changed.wait_for(lock,std::chrono::seconds(20),[&]{return channel_open||failed||stop_requested||stopping;}))throw std::runtime_error("webrtc_connect_timeout");
+            if(!changed.wait_for(lock,std::chrono::seconds(20),[&]{return channel_open||normal_hangup||failed||stop_requested||stopping;}))throw std::runtime_error("webrtc_connect_timeout");
         }
         if(failed||stop_requested||stopping){std::lock_guard<std::mutex> lock(mutex);
             throw std::runtime_error(server_state.error.empty()?"call_cancelled":server_state.error);}
+        if(normal_hangup)return finish(0);
         int error=0;
         std::unique_ptr<OpusEncoder,decltype(&opus_encoder_destroy)> encoder(
             opus_encoder_create(16000,1,OPUS_APPLICATION_VOIP,&error),opus_encoder_destroy);
@@ -388,19 +454,33 @@ public:
         }
         PcmOutput output(options.device.c_str());
         if(!options.probe){
+            const auto wake_cue=read_wake_cue();
+            const int cue_blocks=wake_cue.empty()?(options.local_wake?5:10):static_cast<int>(wake_cue.size()/1920);
             int block=0;
-            for(;block<10&&!failed&&!stop_requested&&!stopping;++block){short samples[1920];mode_cue_block(true,block,samples);output.write(samples,960);}
-            open_cue_played=block==10;
+            for(;block<cue_blocks&&!normal_hangup&&!failed&&!stop_requested&&!stopping;++block){
+                if(!wake_cue.empty()){
+                    output.write(wake_cue.data()+block*1920,960);
+                    continue;
+                }
+                short samples[1920];
+                mode_cue_block(true,block,samples);
+                output.write(samples,960);
+            }
+            stock_cue_played=!wake_cue.empty()&&block==cue_blocks;
+            open_cue_played=block==cue_blocks;
         }
         {
             // Serialize readiness with goodbye. A close received during the
             // opening cue must not announce an active call or start the mic.
             std::lock_guard<std::mutex> lock(mutex);
-            if(!server_state.can_start_audio(failed||stop_requested||stopping))
+            if(!server_state.can_start_audio(failed||stop_requested||stopping)&&!server_state.normal_hangup)
                 throw std::runtime_error(server_state.error.empty()?"call_cancelled":server_state.error);
-            if(options.connected)options.connected();
+            if(!server_state.ended&&options.connected)options.connected();
         }
+        if(normal_hangup)return finish(output.underruns);
         auto start=Clock::now(),tick=start;
+        const auto cue_tail_until=options.local_wake?start+std::chrono::milliseconds(80):start;
+        bool stopped_opening_reply=false;
         bool asked=false;bool starving=false;
 #ifndef ALISA_USE_NETEQ
         SpeechTempo tempo;bool tail_flushed=false;
@@ -408,7 +488,12 @@ public:
         std::deque<short> microphone;
         auto last_speech=Clock::time_point::min(),mute_check=Clock::time_point::min();float gain=1.995262f;unsigned int silence=0;
         bool microphone_allowed=false;
+        auto hangup_started=Clock::time_point::max();
         while(!stop_requested&&!stopping&&!failed){
+            if(normal_hangup){
+                if(hangup_started==Clock::time_point::max())hangup_started=Clock::now();
+                if(Clock::now()-hangup_started>=std::chrono::milliseconds(1500))break;
+            }
             if(flush_output.exchange(false)){
                 std::lock_guard<std::mutex> lock(mutex);playout.clear();starving=false;
 #ifdef ALISA_USE_NETEQ
@@ -419,38 +504,48 @@ public:
                 is_speaking=false;last_speech=Clock::time_point::min();
             }
             if(Clock::now()-tick>std::chrono::milliseconds(30)){tick=Clock::now();++loop_overruns;}
-            short in[320]{};unsigned char encoded[400];
-            if(input_owner.fd>=0){
-                short block[160];
-                for(int i=0;i<16;++i){auto count=recv(input_owner.fd,block,sizeof(block),MSG_DONTWAIT);
-                    if(count<=0)break;
-                    ++microphone_frames;
-                    for(int j=0;j<count/2;++j)microphone.push_back(block[j]);
-                }
-                while(microphone.size()>640)microphone.pop_front();
-                for(int i=0;i<320&&!microphone.empty();++i){in[i]=microphone.front();microphone.pop_front();}
-                if(mute_check==Clock::time_point::min()||Clock::now()-mute_check>std::chrono::milliseconds(100)){
-                    mute_check=Clock::now();microphone_allowed=false;
-                    std::ifstream gpio("/sys/kernel/debug/gpio");std::string line;
-                    while(std::getline(gpio,line))if(line.find("|mute-switch ")!=std::string::npos){
-                        std::istringstream words(line);std::string word;
-                        while(words>>word)if(word=="hi")microphone_allowed=true;
-                        break;
+            if(!normal_hangup){
+                short in[320]{};unsigned char encoded[400];
+                if(input_owner.fd>=0){
+                    short block[160];
+                    for(int i=0;i<16;++i){auto count=recv(input_owner.fd,block,sizeof(block),MSG_DONTWAIT);
+                        if(count<=0)break;
+                        ++microphone_frames;
+                        for(int j=0;j<count/2;++j)microphone.push_back(block[j]);
+                    }
+                    while(microphone.size()>640)microphone.pop_front();
+                    for(int i=0;i<320&&!microphone.empty();++i){in[i]=microphone.front();microphone.pop_front();}
+                    if(options.microphone_enabled)microphone_allowed=options.microphone_enabled();
+                    else if(mute_check==Clock::time_point::min()||Clock::now()-mute_check>std::chrono::milliseconds(100)){
+                        mute_check=Clock::now();microphone_allowed=false;
+                        std::ifstream gpio("/sys/kernel/debug/gpio");std::string line;
+                        while(std::getline(gpio,line))if(line.find("|mute-switch ")!=std::string::npos){
+                            std::istringstream words(line);std::string word;
+                            while(words>>word)if(word=="hi")microphone_allowed=true;
+                            break;
+                        }
+                    }
+                    if(!microphone_allowed||Clock::now()<cue_tail_until){
+                        if(options.microphone_enabled)microphone.clear();
+                        std::fill(std::begin(in),std::end(in),0);++muted_frames;
+                    } else {
+                        for(short value:in)if(value){++microphone_nonzero;break;}
                     }
                 }
-                if(!microphone_allowed){std::fill(std::begin(in),std::end(in),0);++muted_frames;}
-                else for(short value:in)if(value){++microphone_nonzero;break;}
-            }
-            auto encode_start=Clock::now();
-            int size=opus_encode(encoder.get(),in,320,encoded,sizeof(encoded));
-            unsigned int encode_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-encode_start).count();
-            max_encode_us=std::max(max_encode_us.load(),encode_us);
-            if(size>0&&track->isOpen()){
-                rtp_config->timestamp+=960;
-                track->send(reinterpret_cast<const rtc::byte *>(encoded),static_cast<size_t>(size));++sent;
-            }
-            if(options.probe&&!asked&&Clock::now()-start>std::chrono::milliseconds(500)&&dc->isOpen()){
-                relay_text(options.synthetic_text);asked=true;
+                auto encode_start=Clock::now();
+                int size=opus_encode(encoder.get(),in,320,encoded,sizeof(encoded));
+                unsigned int encode_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-encode_start).count();
+                max_encode_us=std::max(max_encode_us.load(),encode_us);
+                if(size>0&&!normal_hangup&&track->isOpen()){
+                    if(waiting_for_user&&!microphone_started&&microphone_nonzero)microphone_started=true;
+                    rtp_config->timestamp+=960;
+                    track->send(reinterpret_cast<const rtc::byte *>(encoded),static_cast<size_t>(size));++sent;
+                }
+                if(options.probe&&!normal_hangup&&!failed&&!stop_requested&&!stopping&&!asked&&
+                   Clock::now()-start>=std::chrono::milliseconds(500)&&dc->isOpen()){
+                    relay_text(options.synthetic_text);
+                    asked=true;
+                }
             }
             short samples[960*2]{};
 #ifdef ALISA_USE_NETEQ
@@ -508,7 +603,19 @@ public:
             if(sound)++nonzero;
             int peak=0;long long power=0;
             for(short value:samples){peak=std::max(peak,std::abs(int(value)));power+=int(value)*int(value);}
-            if(power>1920LL*128*128){last_speech=Clock::now();++audible_blocks;}
+            if(waiting_for_user){
+                if(power>1920LL*128*128&&!stopped_opening_reply&&dc->isOpen()&&!normal_hangup){
+                    stopped_opening_reply=true;
+                    interrupt(true);
+                }
+                std::fill(std::begin(samples),std::end(samples),0);
+                peak=0;power=0;
+            }
+            if(power>1920LL*128*128){
+                last_speech=Clock::now();
+                ++audible_blocks;
+                if(reply_announced.exchange(false)||!is_speaking)is_thinking=false;
+            }
             is_speaking=last_speech!=Clock::time_point::min()&&Clock::now()-last_speech<std::chrono::milliseconds(250);
             silence=peak?0:silence+1;if(silence>=6)gain=1.995262f;
             float wanted=peak?std::min(1.995262f,31128.0f/peak):1.995262f;
@@ -518,7 +625,9 @@ public:
             alsa_underruns=output.underruns;
             unsigned int write_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-write_start).count();
             max_write_us=std::max(max_write_us.load(),write_us);
-            if(options.probe){
+            if(normal_hangup&&hangup_started!=Clock::time_point::max()&&
+               Clock::now()-hangup_started>=std::chrono::milliseconds(650)&&!is_speaking)break;
+            if(options.probe&&!normal_hangup){
                 // Wait beyond the complete reply so the server can persist the
                 // final parent, rather than closing on the first audio chunk.
                 if(audible_blocks>8&&assistant_seen&&Clock::now()-start>std::chrono::seconds(5)&&
@@ -527,12 +636,8 @@ public:
             }
             tick+=std::chrono::milliseconds(20);std::this_thread::sleep_until(tick);
         }
-        json result=stats();result["underruns"]=output.underruns;
-        result["success"]=!failed&&audible_blocks>8&&assistant_seen;
-        {std::lock_guard<std::mutex> lock(mutex);result["identity"]=identity;
-            if(!server_state.error.empty())result["error"]=server_state.error;
-            if(options.probe)result["synthetic_caption"]=probe_caption;}
-        stop();pc->close();return result;
+        is_speaking=false;
+        return finish(output.underruns);
     }
     ~VoiceCall(){stop();if(pc)pc->close();}
 };

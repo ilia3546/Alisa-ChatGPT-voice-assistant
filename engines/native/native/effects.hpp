@@ -1,10 +1,52 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <sstream>
 #include <string>
 #include <cstdlib>
+#include <vector>
+
+inline std::string rgb_indicator_frame(const std::array<int,9> &values){
+    std::ostringstream command;
+    command<<"F";
+    for(int value:values)command<<' '<<value;
+    command<<'\n';
+    return command.str();
+}
+
+inline std::vector<std::string> mini1_animation_frames(std::istream &input,bool speaking){
+    std::string line;
+    if(!std::getline(input,line)||line!="loop")return {};
+    std::vector<std::string> frames;
+    while(std::getline(input,line)){
+        if(frames.size()==128)return {};
+        std::istringstream frame(line);
+        std::array<unsigned int,6> pixels{};
+        for(auto &pixel:pixels){
+            std::string rgb;
+            if(!(frame>>rgb)||rgb.size()!=6)return {};
+            auto end=rgb.data()+rgb.size();
+            auto parsed=std::from_chars(rgb.data(),end,pixel,16);
+            if(parsed.ec!=std::errc{}||parsed.ptr!=end)return {};
+        }
+        int duration=0;
+        if(!(frame>>duration)||duration!=20||(frame>>line))return {};
+        std::ostringstream command;
+        command<<"P";
+        for(unsigned int pixel:pixels){
+            int green=(pixel>>8)&255,blue=pixel&255;
+            int light=std::max({static_cast<int>(pixel>>16),green,blue});
+            int red=(light*(speaking?70:45)+50)/100;
+            int green_percent=(speaking?12:29)+std::max(0,green-blue)*(speaking?60:38)/255;
+            command<<' '<<red<<' '<<(red*green_percent+50)/100<<" 0";
+        }
+        command<<'\n';
+        frames.push_back(command.str());
+    }
+    return frames;
+}
 
 inline std::array<int,9> rainbow_frame(double seconds){
     constexpr double pi=3.141592653589793;
@@ -39,7 +81,7 @@ inline std::string indicator_frame(bool speaking,double seconds,const std::strin
         if(name!="off")for(int zone=0;zone<3;++zone)for(int k=0;k<3;++k)
             values[zone*3+k]=std::lround(color[k]*(pulse?0.75+0.25*std::sin(3.141592653589793*seconds):1.0));
     }
-    std::ostringstream command;command<<"F";for(int value:values)command<<' '<<value;command<<'\n';return command.str();
+    return rgb_indicator_frame(values);
 }
 inline void mode_cue_block(bool opening,int block,short *samples){
     constexpr double pi=3.141592653589793;

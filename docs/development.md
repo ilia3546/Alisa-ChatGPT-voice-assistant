@@ -158,3 +158,9 @@ build/check-ice-ipv4
 ```
 
 Проверка требует Linux, CMake, Ninja и Clang; зависимости нужны разработчику, а не установленному клиенту. Изменений сетевых интерфейсов, колонок и аккаунтов она не делает. Основной `test_native_ice_binding.py` дополнительно запускает настоящий `run.sh`, проверяет два запроса одного живого процесса после смены маршрута и сохранение явной VPN-привязки.
+
+## Проверка отдельного вызова и смены чата
+
+После подготовки зависимостей соберите и запустите `engines/native/tests/station_profile.cpp`, `station_wake_ipc.cpp` и `settings_idle.cpp` с C++17 и путём `-Iengines/native/native`. Для `settings_idle.cpp` также нужны include nlohmann/json, OpenSSL и линковка с libcrypto. Тест принимает управляемые часы и проверяет границу 299/300 секунд, активный разговор, повтор после сбоя, сохранение времени после перезапуска и архивирование метаданных после 64 чатов.
+
+На Linux `python3 -m unittest discover -s tests -p 'test_native_music.py'` проверяет нативный аудиофокус на локальном IPC-стенде. `engines/native/tests/native_focus_only.c` отдельно проверяет сохранение паузы музыки, TTS lease и фокуса без перехвата штатной речи; его единственный аргумент задаёт путь временного lease-файла. Файловые проверки установки и LED handoff: `python3 -m unittest discover -s tests -p 'test_split_wake_setup.py'`.

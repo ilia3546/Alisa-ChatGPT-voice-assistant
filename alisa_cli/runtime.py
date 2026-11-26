@@ -2,7 +2,7 @@ import json,os,shlex,subprocess,sys,time
 from .state import HOME,ROOT,load,save,write_private,command_file
 from .ssh import Station,check_result
 from .errors import PublicError
-from .firmware import supports_lighting,supports_pause_lighting
+from .firmware import supports_lighting,supports_pause_lighting,supports_split_wake
 NATIVE='/data/opt/alisa-standalone'
 TOOLS='/data/opt/alisa-cli'
 
@@ -60,6 +60,7 @@ def status(config):
 def native_environment(config):
     style=config['led'] if supports_lighting(config.get('model')) else 'off'
     lines=['export ALISA_LED_STYLE='+shlex.quote(style)]
+    if 'chat_idle_seconds' in config:lines.append('export ALISA_CHAT_IDLE_SECONDS='+str(config['chat_idle_seconds']))
     if config.get('model')=='bergamot':lines.append('export ALISA_MINI3_CLOCK_EYES=1')
     if config.get('model')=='cucumber':
         if config.get('midi_eyes',False):lines.append('export ALISA_MIDI_EYES=1')
@@ -93,6 +94,7 @@ def apply_settings(config):
         s.put(NATIVE+'/runtime.env',native_environment(config))
         s.put(NATIVE+'/listen-led',listening_preference(config))
         s.put(NATIVE+'/led-scope',lighting_scope_preference(config))
+        if supports_split_wake(config.get('model')):s.put(NATIVE+'/alisa-wake-enabled',b'enabled\n')
         if config.get('model')=='bergamot':s.put(NATIVE+'/display-mode',(config.get('display','eyes')+'\n').encode())
         if config.get('model')=='cucumber':
             s.put(NATIVE+'/midi-display',midi_display_preference(config))

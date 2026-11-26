@@ -59,18 +59,20 @@ class StationAgent {
     Child child;std::thread reader,heartbeat;std::atomic<bool> ending{false};
     std::mutex mutex;std::condition_variable changed;
     std::atomic<bool> ready{false},focus{false},speaking{false};
+    std::atomic<bool> focus_cancelled{false};
     bool focus_required=true;
     std::function<void(const json &)> callback;
 public:
     json metadata=json::object();std::mutex metadata_mutex;
-    StationAgent(const fs::path &base,std::function<void(const json &)> handler):callback(std::move(handler)){
+    StationAgent(const fs::path &base,std::function<void(const json &)> handler,bool focus_only=false):callback(std::move(handler)){
         const char *donor=std::getenv("ALISA_AGENT_DONOR");
         const char *disable_focus=std::getenv("ALISA_DISABLE_NATIVE_FOCUS");
         focus_required=!(disable_focus&&std::strcmp(disable_focus,"1")==0);
         child.start({donor&&*donor?donor:"aplay","--version","--alice-native-agent",(base/"native_agent.so").string()},
             {"LD_PRELOAD="+(base/"native_agent.so").string(),"ALICE_NATIVE_AGENT=1","ALICE_NATIVE_FOCUS="+std::string(focus_required?"1":"0"),"ALISA_COMMANDS_FILE="+(base/"commands.txt").string(),
              "ALICE_TTS_GATE_FILE="+(runtime_directory/"tts.lease").string(),"ALICE_NATIVE_LOCK="+(runtime_directory/"native-agent.lock").string(),
-             "ALICE_FOCUS_TEMPLATE="+(runtime_directory/"focus-0.wav").string(),"ALICE_FOCUS_DIRECTORY="+runtime_directory.string()});
+             "ALICE_FOCUS_TEMPLATE="+(runtime_directory/"focus-0.wav").string(),"ALICE_FOCUS_DIRECTORY="+runtime_directory.string(),
+             "ALICE_NATIVE_FOCUS_ONLY="+std::string(focus_only?"1":"0")});
         int readfd=fcntl(child.output,F_DUPFD_CLOEXEC,3);
         reader=std::thread([this,readfd]{
             std::string line;char c;
@@ -97,13 +99,22 @@ public:
         });
     }
     bool connected()const{return ready;}
-    bool acquire(){
-        if(!ready)return false;focus=false;child.send("CHAT\n");
-        if(!focus_required)return true;
-        std::unique_lock<std::mutex> lock(mutex);
-        return changed.wait_for(lock,std::chrono::seconds(5),[&]{return focus||!ready||stopping;})&&focus;
+    bool request_acquire(){
+        if(!ready)return false;
+        focus=false;focus_cancelled=false;
+        return child.send("CHAT\n");
     }
-    void idle(){speaking=false;child.send("IDLE\n");}
+    bool wait_acquire(const std::atomic<bool> *cancelled=nullptr){
+        auto cancelled_now=[&]{return focus_cancelled||stopping||(cancelled&&cancelled->load());};
+        if(!focus_required)return ready&&!cancelled_now();
+        std::unique_lock<std::mutex> lock(mutex);
+        const auto deadline=Clock::now()+std::chrono::seconds(5);
+        while(!focus&&ready&&!cancelled_now()&&Clock::now()<deadline)
+            changed.wait_for(lock,std::chrono::milliseconds(50));
+        return focus&&ready&&!cancelled_now();
+    }
+    bool acquire(){return request_acquire()&&wait_acquire();}
+    void idle(){speaking=false;focus_cancelled=true;child.send("IDLE\n");changed.notify_all();}
     void output_active(bool active){speaking=active;}
     ~StationAgent(){
         ending=true;child.send("IDLE\nSTOP\n");child.finish();

@@ -6,6 +6,10 @@
 int main(int argc,char **argv){
     std::signal(SIGINT,+[](int){stopping=true;});std::signal(SIGTERM,+[](int){stopping=true;});
     std::signal(SIGPIPE,SIG_IGN);
+    if(argc==2&&std::strcmp(argv[1],"split-wake-detector")==0){
+        try{return station_wake::run_alisa_detector();}
+        catch(const std::exception &error){std::cerr<<safe_error(error)<<"\n";return 1;}
+    }
     rtc::InitLogger(rtc::LogLevel::None);rtc::SetThreadPoolSize(2);curl_global_init(CURL_GLOBAL_DEFAULT);
     fs::path state=argc>2?argv[2]:"/data/opt/alisa-standalone/state";
     try{

@@ -19,7 +19,7 @@ class Mini1Port(unittest.TestCase):
             path = package/name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        (package/'manifest.json').write_text(json.dumps({'model': 'mini1', 'files': {
+        (package/'manifest.json').write_text(json.dumps({'model': 'mini1', 'split_wake_revision':1, 'files': {
             name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}))
         tool = root/'engines/native/tools/deploy.py'
         tool.parent.mkdir(parents=True)

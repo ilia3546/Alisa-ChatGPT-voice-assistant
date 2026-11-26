@@ -48,9 +48,15 @@ def supports_pause_lighting(model):
     return model != 'mini1' and supports_lighting(model)
 
 
+def supports_split_wake(model):
+    return model in ('mini1','lite1')
+
+
 def apply_model(config,model):
     if model not in BUILDS and model!='mini1':return
     config['model']=model
+    if supports_split_wake(model) and not config.get('installed') and 'chat_idle_seconds' not in config:
+        config['chat_idle_seconds']=300 if model=='lite1' else 0
 
 
 def classify(device_tree,pair,device_type=None):

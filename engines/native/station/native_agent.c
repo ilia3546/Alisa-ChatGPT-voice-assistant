@@ -38,7 +38,7 @@ extern int link(const char *, const char *);
 struct value { const unsigned char *data; size_t size; u64 number; int wire; };
 struct agent {
     int fd, chat, recognizing, output_active, native_state, pause_pending;
-    int wire_fields;
+    int wire_fields, focus_only;
     char listening[37], current_request[37], seen[64][37];
     unsigned int seen_count, commands, recognition_starts, speech_stops, native_speech_events, wake_blocks;
     unsigned int queue_clear_requests, music_pause_requests;
@@ -477,6 +477,7 @@ static int handle_state(struct agent *a, const unsigned char *data, size_t size)
         a->pause_pending = 0;
         if (!pause_player(a)) return 0;
     }
+    if (a->focus_only) return 1;
     char id[37] = {0};
     if (bytes_field(data, size, 7, &identifier) && identifier.size == 36)
         memcpy(id, identifier.data, 36);
@@ -638,6 +639,8 @@ __attribute__((constructor)) static void run_agent(void) {
     if (wire && !strcmp(wire, "fields")) a.wire_fields = 1;
     else if (wire && strcmp(wire, "wrapped")) _exit(2);
     a.tts_gate_file = getenv("ALICE_TTS_GATE_FILE");
+    const char *focus_only = getenv("ALICE_NATIVE_FOCUS_ONLY");
+    a.focus_only = focus_only && !strcmp(focus_only, "1");
     a.focus_current = a.focus_pending = -1;
     a.focus_guard_fd = -1;
     const char *native_focus = getenv("ALICE_NATIVE_FOCUS");

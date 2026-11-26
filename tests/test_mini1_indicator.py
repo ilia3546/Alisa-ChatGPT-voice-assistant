@@ -154,6 +154,11 @@ static int fake_ioctl(int fd, unsigned long operation, ...) {
                                         'F 1 2 3\n' + FRAME.rstrip() + ' 1\n' +
                                         'F 1x 2 3 4 5 6 7 8 9\n' + 'x'*300+'\n'), [])
 
+    def test_six_zone_pattern_matches_firmware_ring_order(self):
+        pattern = 'P ' + ' '.join(str(channel) for channel in range(1, 19))
+        frames = self.run_frames('P 1 2 3\n' + pattern + ' 19\n' + pattern + '\n0\n')
+        self.assertEqual(frames, ['0302011211100f0e0d0c0b0a090807060504', '00'*18])
+
     def test_muted_and_unknown_input_never_paint(self):
         for value in ('0\n', 'unknown\n'):
             with self.subTest(value=value):

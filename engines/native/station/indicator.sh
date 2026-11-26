@@ -759,7 +759,7 @@ release() {
 }
 # A signal can interrupt IFS= read with an empty temporary IFS. Restore
 # splitting before walking the physical zones and saved trigger list.
-trap 'IFS=" "; release; exit 0' TERM INT HUP
+trap 'IFS=" "; release; exit 0' TERM INT HUP USR1
 trap release EXIT
 while IFS= read -r -t 2 task_led_command; do
     case "$task_led_command" in

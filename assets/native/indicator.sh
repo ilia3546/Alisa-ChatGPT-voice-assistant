@@ -27,8 +27,9 @@ if [ -z "${ALICE_LED_ROOT:-}" ] && [ ! -e "$LED:red:ring1" ]; then
         LED=/sys/class/leds/mini2
     fi
 fi
-# Mini 1 has no supported GPT LED backend; acknowledge without hardware writes.
 if [ "${ALISA_MINI1:-0}" = 1 ]; then
+    mini1_backend="${0%/*}/bin/mini1-indicator"
+    if [ -x "$mini1_backend" ]; then exec "$mini1_backend"; fi
     while IFS= read -r task_led_command; do
         case "$task_led_command" in F\ *) printf 'FRAME\n' ;; B) printf 'BLUE\n' ;; esac
     done
@@ -758,7 +759,7 @@ release() {
 }
 # A signal can interrupt IFS= read with an empty temporary IFS. Restore
 # splitting before walking the physical zones and saved trigger list.
-trap 'IFS=" "; release; exit 0' TERM INT HUP
+trap 'IFS=" "; release; exit 0' TERM INT HUP USR1
 trap release EXIT
 while IFS= read -r -t 2 task_led_command; do
     case "$task_led_command" in

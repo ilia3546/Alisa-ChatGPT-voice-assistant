@@ -74,7 +74,7 @@ start)
     rules
     umask 077
     if ! owned; then
-        GOGC=50 GOMEMLIMIT=32MiB nohup "$BASE/$ENGINE" run -c "$BASE/vless.json" > /tmp/alisa-vless.log 2>&1 </dev/null &
+        GOGC=50 GOMEMLIMIT=32MiB nohup setsid "$BASE/$ENGINE" run -c "$BASE/vless.json" > /tmp/alisa-vless.log 2>&1 </dev/null &
         echo $! > "$PID"
     fi
     task_wait=0
@@ -88,7 +88,7 @@ start)
             # Keep the blocking defaults and retry instead of exiting via -e.
             if ip -4 route replace default dev alisa-gpt table "$TABLE" metric 10 &&
                ip -6 route replace default dev alisa-gpt table "$TABLE" metric 10; then
-                nohup "$BASE/vpn.sh" watch > /tmp/alisa-vpn-watch.log 2>&1 </dev/null &
+                nohup setsid "$BASE/vpn.sh" watch > /tmp/alisa-vpn-watch.log 2>&1 </dev/null &
                 echo $! > /tmp/alisa-vpn-watch.pid
                 exit 0
             fi

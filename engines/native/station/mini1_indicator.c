@@ -25,12 +25,12 @@
 #define LOCK MINI1_TEST_ROOT "/tmp/alisa-mini1-indicator.lock"
 #define MUTE_PATTERN MINI1_TEST_ROOT "/system/vendor/quasar/ledpatterns/mute.led"
 
-static volatile sig_atomic_t stopping;
+static volatile sig_atomic_t stopping, yielded;
 static const char mute_pattern[] =
     "background\nloop\nFF0000 FF0000 FF0000 FF0000 FF0000 FF0000 10000\n";
 
 static void stop_requested(int signal_number) {
-    (void)signal_number;
+    if (signal_number == SIGUSR1) yielded = 1;
     stopping = 1;
 }
 
@@ -89,6 +89,7 @@ static int acquire_lock(void) {
 }
 
 static int write_registers(int fd, unsigned char *bytes, size_t length) {
+    if (yielded) return 1;
     struct i2c_msg message = {.addr = 0x3c, .flags = 0, .len = length, .buf = bytes};
     struct i2c_rdwr_ioctl_data transfer = {.msgs = &message, .nmsgs = 1};
     return ioctl(fd, I2C_RDWR, &transfer) == 1;
@@ -132,7 +133,7 @@ static int paint(int fd, const unsigned char colors[18], int *owned) {
 }
 
 static int release(int fd, int *owned) {
-    if (!*owned) return 1;
+    if (!*owned || yielded) return 1;
     unsigned char dark[18] = {0};
     int result = paint(fd, dark, owned);
     *owned = 0;
@@ -140,13 +141,14 @@ static int release(int fd, int *owned) {
 }
 
 static int decode(const char *line, unsigned char colors[18]) {
-    int values[9];
+    int values[18];
+    int full_ring = line[0] == 'P';
     if (!strcmp(line, "B")) {
         for (int index = 0; index < 9; ++index) values[index] = index % 3 == 2 ? 160 : 0;
     } else {
-        if (line[0] != 'F' || line[1] != ' ') return 0;
+        if ((!full_ring && line[0] != 'F') || line[1] != ' ') return 0;
         const char *cursor = line + 2;
-        for (int index = 0; index < 9; ++index) {
+        for (int index = 0; index < (full_ring ? 18 : 9); ++index) {
             while (isspace((unsigned char)*cursor)) ++cursor;
             if (!isdigit((unsigned char)*cursor)) return 0;
             char *end;
@@ -158,6 +160,15 @@ static int decode(const char *line, unsigned char colors[18]) {
         }
         while (isspace((unsigned char)*cursor)) ++cursor;
         if (*cursor) return 0;
+    }
+    if (full_ring) {
+        /* The firmware pattern and the controller count in opposite directions from LED 0. */
+        for (int zone = 0; zone < 6; ++zone) {
+            int source = (6 - zone) % 6;
+            for (int channel = 0; channel < 3; ++channel)
+                colors[zone * 3 + channel] = (unsigned char)values[source * 3 + 2 - channel];
+        }
+        return 1;
     }
     int red_preset = values[0] > 0 && values[1] == 0 && values[2] == 0;
     for (int zone = 1; zone < 3; ++zone)
@@ -232,6 +243,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
+    sigaction(SIGUSR1, &action, NULL);
     int result = process_input(fd);
     close(fd);
     close(lock);

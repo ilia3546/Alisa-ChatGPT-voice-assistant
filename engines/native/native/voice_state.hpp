@@ -1,5 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cctype>
 #include <initializer_list>
 #include <string>
 
@@ -7,9 +9,17 @@
 // detail is untrusted text and must never become a log or exception message.
 struct VoiceServerState {
     using json=nlohmann::json;
-    bool ended=false;
+    bool ended=false,normal_hangup=false;
     std::string error,last_state="unknown";
     json close=json::object();
+
+    static bool is_new_user_message(const json &message,const std::string &previous_message_id){
+        auto id=message.find("id");
+        auto author=message.find("author");
+        return id!=message.end()&&id->is_string()&&
+            !id->get_ref<const json::string_t &>().empty()&&*id!=previous_message_id&&
+            author!=message.end()&&author->is_object()&&code(*author,"role",{"user"})=="user";
+    }
 
     static std::string code(const json &payload,const char *field,
                             std::initializer_list<const char *> allowed){
@@ -23,12 +33,28 @@ struct VoiceServerState {
         if(ended)return true;
         if(kind=="state_update")
             last_state=code(payload,"new_state",{"listening","thinking","speaking","idle"});
+        if(kind=="usage_update"){
+            auto instructions=payload.find("instructions");
+            if(instructions!=payload.end()&&instructions->is_object()){
+                auto hangup=instructions->find("hang_up");
+                normal_hangup=hangup!=instructions->end()&&hangup->is_boolean()&&hangup->get<bool>();
+            }
+        }else if(kind=="tool_update"){
+            auto update=payload.find("update_type");
+            if(update!=payload.end()&&update->is_string()&&update->get_ref<const json::string_t &>().size()<=7){
+                auto value=update->get<std::string>();
+                std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return std::tolower(c);});
+                normal_hangup=value=="hangup"||value=="hang_up";
+            }
+        }
+        if(normal_hangup){ended=true;return true;}
         if(kind=="goodbye"){
             auto reason=code(payload,"reason",{"error","cap_reached","normal","client_request","timeout","session_expired"});
             auto detail=code(payload,"detail",{"internal_error","upstream_error","server_error","unauthorized",
                 "quota_exceeded","rate_limit_exceeded","invalid_session","invalid_model","unsupported_country"});
             close={{"reason",reason},{"detail",detail}};
-            error="voice_session_ended";
+            normal_hangup=reason=="normal"||reason=="client_request";
+            if(!normal_hangup)error="voice_session_ended";
             if(reason=="cap_reached")error="voice_daily_limit_reached";
             else if(reason=="error"){
                 if(detail=="internal_error")error="voice_server_internal_error";

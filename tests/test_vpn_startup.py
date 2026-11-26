@@ -35,10 +35,10 @@ while True:time.sleep(1)
 ''',self.base)
         self.tool('sleep','import time;time.sleep(.002)\n')
         self.tool('pidof','print(123)\n')
-        self.tool('nohup','''if len(sys.argv)>2 and sys.argv[2]=='watch':
+        self.tool('nohup','''if sys.argv[-1]=='watch':
  with open(os.environ['TEST_WATCH'],'a') as f:f.write('watch\\n')
  raise SystemExit(0)
-os.execv(sys.argv[1],sys.argv[1:])
+os.execvp(sys.argv[1],sys.argv[1:])
 ''')
         self.tool('ip','''from pathlib import Path
 p=Path(os.environ['TEST_NETWORK']);s=json.loads(p.read_text());a=sys.argv[1:];s['commands'].append(a)
@@ -112,6 +112,11 @@ p.write_text(json.dumps(s));print(out);raise SystemExit(code)
     def test_tunnel_must_be_up_before_routes_are_added(self):
         result=self.run_script();self.assertEqual(result.returncode,0,result.stderr.decode())
         network=self.assert_ready();self.assertGreaterEqual(network['reads'],3)
+
+    def test_new_core_has_its_own_session_after_launcher_exits(self):
+        result=self.run_script();self.assertEqual(result.returncode,0,result.stderr.decode())
+        pid=int((self.runtime/'alisa-vpn.pid').read_text())
+        self.assertEqual(os.getsid(pid),pid)
 
     def test_existing_process_with_missing_routes_is_repaired(self):
         core=self.existing_core();self.network(up_after=1)
