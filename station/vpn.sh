@@ -100,23 +100,30 @@ start)
 watch)
     exec 9>/tmp/alisa-vpn-watch.lock
     flock -n 9 || exit 0
+    trap '/data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true; exit 0' TERM INT
     task_health=0
     while owned; do
         if [ "$task_health" -ge 20 ]; then
             task_health=0
             if ! env ALISA_VPN_REQUIRED=1 ALISA_PROXY_URL=socks5h://127.0.0.1:18081 LD_PRELOAD="$BASE/mark.so" /data/opt/alisa-standalone/bin/alisa-standalone vpn-health >/dev/null 2>&1; then
-                /data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true
+                if owned; then
+                    /data/opt/alisa-standalone/bin/alisa-standalone vpn-failed >/dev/null 2>&1 || true
+                fi
             fi
         fi
         sleep 1;task_health=$((task_health+1))
     done
-    /data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true
+    if [ -r "$PID" ]; then
+        /data/opt/alisa-standalone/bin/alisa-standalone vpn-failed >/dev/null 2>&1 || true
+    fi
     # Keep the unreachable route; disabling VPN in CLI explicitly restarts client.
     ;;
 stop)
-    /data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true
-    if owned; then kill "$task_pid"; fi
+    task_stop_pid=
+    if owned; then task_stop_pid=$task_pid; fi
     rm -f "$PID"
+    /data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true
+    if [ -n "$task_stop_pid" ]; then kill "$task_stop_pid"; fi
     ip route del default dev alisa-gpt table "$TABLE" metric 10 2>/dev/null || true
     ip -6 route del default dev alisa-gpt table "$TABLE" metric 10 2>/dev/null || true
     ;;

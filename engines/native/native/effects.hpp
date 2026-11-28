@@ -3,10 +3,24 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <cstdlib>
 #include <vector>
+
+inline std::vector<short> read_cue_pcm(const std::filesystem::path &path){
+    if(path.empty())return {};
+    constexpr size_t samples_per_block=960*2;
+    std::ifstream input(path,std::ios::binary|std::ios::ate);
+    const std::streamoff bytes=input.tellg();
+    if(bytes<=0||bytes>48000*2*2*2||bytes%(2*sizeof(short))!=0)return {};
+    size_t sample_count=static_cast<size_t>(bytes)/sizeof(short);
+    std::vector<short> samples((sample_count+samples_per_block-1)/samples_per_block*samples_per_block);
+    if(!input.seekg(0).read(reinterpret_cast<char *>(samples.data()),bytes))return {};
+    return samples;
+}
 
 inline std::string rgb_indicator_frame(const std::array<int,9> &values){
     std::ostringstream command;
@@ -16,14 +30,14 @@ inline std::string rgb_indicator_frame(const std::array<int,9> &values){
     return command.str();
 }
 
-inline std::vector<std::string> mini1_animation_frames(std::istream &input,bool speaking){
+template<std::size_t Zones,int Duration> inline std::vector<std::string> warm_animation_frames(std::istream &input,bool speaking){
     std::string line;
     if(!std::getline(input,line)||line!="loop")return {};
     std::vector<std::string> frames;
     while(std::getline(input,line)){
         if(frames.size()==128)return {};
         std::istringstream frame(line);
-        std::array<unsigned int,6> pixels{};
+        std::array<unsigned int,Zones> pixels{};
         for(auto &pixel:pixels){
             std::string rgb;
             if(!(frame>>rgb)||rgb.size()!=6)return {};
@@ -32,9 +46,9 @@ inline std::vector<std::string> mini1_animation_frames(std::istream &input,bool 
             if(parsed.ec!=std::errc{}||parsed.ptr!=end)return {};
         }
         int duration=0;
-        if(!(frame>>duration)||duration!=20||(frame>>line))return {};
+        if(!(frame>>duration)||duration!=Duration||(frame>>line))return {};
         std::ostringstream command;
-        command<<"P";
+        command<<(Zones==6?"P":"F");
         for(unsigned int pixel:pixels){
             int green=(pixel>>8)&255,blue=pixel&255;
             int light=std::max({static_cast<int>(pixel>>16),green,blue});
@@ -46,6 +60,13 @@ inline std::vector<std::string> mini1_animation_frames(std::istream &input,bool 
         frames.push_back(command.str());
     }
     return frames;
+}
+
+inline std::vector<std::string> mini1_animation_frames(std::istream &input,bool speaking){
+    return warm_animation_frames<6,20>(input,speaking);
+}
+inline std::vector<std::string> lite1_animation_frames(std::istream &input,bool speaking){
+    return warm_animation_frames<3,40>(input,speaking);
 }
 
 inline std::array<int,9> rainbow_frame(double seconds){
@@ -90,6 +111,19 @@ inline void mode_cue_block(bool opening,int block,short *samples){
         double t=(block%5*960+i)/48000.0;
         double envelope=std::clamp(std::min(t/.008,(.1-t)/.015),0.0,1.0);
         short value=static_cast<short>(2600*envelope*std::sin(2*pi*hz*t));
+        samples[i*2]=samples[i*2+1]=value;
+    }
+}
+inline bool voice_failure_feedback(const std::string &reason,bool normal_hangup){
+    return !normal_hangup&&!reason.empty()&&reason!="call_cancelled"&&reason!="https_transport_42";
+}
+inline void error_cue_block(int block,short *samples){
+    constexpr double pi=3.141592653589793;
+    double hz=block<6?440:294;
+    for(int i=0;i<960;++i){
+        double t=(block%6*960+i)/48000.0;
+        double envelope=std::clamp(std::min(t/.008,(.12-t)/.02),0.0,1.0);
+        short value=static_cast<short>(2200*envelope*std::sin(2*pi*hz*t));
         samples[i*2]=samples[i*2+1]=value;
     }
 }

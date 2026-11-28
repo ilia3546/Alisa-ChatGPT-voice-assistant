@@ -111,17 +111,6 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
     uint32_t source_ssrc=0;bool have_timestamp=false;
     json identity=json::object();
     json identity_shapes=json::object();
-    std::vector<short> read_wake_cue() const{
-        if(options.wake_cue_pcm.empty())return {};
-        constexpr size_t samples_per_block=960*2;
-        std::ifstream input(options.wake_cue_pcm,std::ios::binary|std::ios::ate);
-        const std::streamoff bytes=input.tellg();
-        if(bytes<=0||bytes>48000*2*2*2||bytes%(2*sizeof(short))!=0)return {};
-        size_t sample_count=static_cast<size_t>(bytes)/sizeof(short);
-        std::vector<short> samples((sample_count+samples_per_block-1)/samples_per_block*samples_per_block);
-        if(!input.seekg(0).read(reinterpret_cast<char *>(samples.data()),bytes))return {};
-        return samples;
-    }
     void publish(const json &values){
         std::lock_guard<std::mutex> lock(callback_mutex);
         if(accept_updates&&options.update){
@@ -401,14 +390,20 @@ public:
             if(options.probe)result["synthetic_caption"]=probe_caption;}
         stop();pc->close();return result;
     }
+    void check_connection_state(){
+        if(normal_hangup)return;
+        if(!failed&&!stop_requested&&!stopping)return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if(stop_requested||stopping)throw std::runtime_error("call_cancelled");
+        throw std::runtime_error(server_state.error.empty()?"voice_connection_failed":server_state.error);
+    }
     json run(const json &auth){
         init();
         {
             std::unique_lock<std::mutex> lock(mutex);
             if(!changed.wait_for(lock,std::chrono::seconds(12),[&]{return gathered||normal_hangup||failed||stop_requested||stopping;}))throw std::runtime_error("ice_gather_timeout");
         }
-        if(failed||stop_requested||stopping){std::lock_guard<std::mutex> lock(mutex);
-            throw std::runtime_error(server_state.error.empty()?"call_cancelled":server_state.error);}
+        check_connection_state();
         if(normal_hangup)return finish(0);
         std::string sid=options.voice_session_id.empty()?random_id():options.voice_session_id;
         std::transform(sid.begin(),sid.end(),sid.begin(),[](unsigned char c){return std::toupper(c);});
@@ -428,8 +423,7 @@ public:
             std::unique_lock<std::mutex> lock(mutex);
             if(!changed.wait_for(lock,std::chrono::seconds(20),[&]{return channel_open||normal_hangup||failed||stop_requested||stopping;}))throw std::runtime_error("webrtc_connect_timeout");
         }
-        if(failed||stop_requested||stopping){std::lock_guard<std::mutex> lock(mutex);
-            throw std::runtime_error(server_state.error.empty()?"call_cancelled":server_state.error);}
+        check_connection_state();
         if(normal_hangup)return finish(0);
         int error=0;
         std::unique_ptr<OpusEncoder,decltype(&opus_encoder_destroy)> encoder(
@@ -454,7 +448,7 @@ public:
         }
         PcmOutput output(options.device.c_str());
         if(!options.probe){
-            const auto wake_cue=read_wake_cue();
+            const auto wake_cue=read_cue_pcm(options.wake_cue_pcm);
             const int cue_blocks=wake_cue.empty()?(options.local_wake?5:10):static_cast<int>(wake_cue.size()/1920);
             int block=0;
             for(;block<cue_blocks&&!normal_hangup&&!failed&&!stop_requested&&!stopping;++block){

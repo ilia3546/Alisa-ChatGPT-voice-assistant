@@ -3,7 +3,7 @@
   "model": "plum+micro+mini2+yandexmidi+bergamot+cucumber+mini1",
   "architecture": "armhf",
   "audio_engine": "WebRTC NetEq",
-  "revision": 15,
+  "revision": 17,
   "split_wake_revision": 1,
   "files": {
     "clock-display.sh": "070d0fdd497c087b88bd950986673972580d6860ca27424dba67c7596b26af9e",
@@ -21,7 +21,7 @@
     "tts_gate.so": "3cf0263a73e934704e0ecc4c7a5a633610b284dbccffdd6db8cc14e5e9384d32",
     "volume-libs/libasound.so.2": "460610f30a0a0b87e3e3e9d44ef8249ddd99d7c8fc76df4e629031e7da0a8375",
     "bin/mini1-indicator": "828a384bdfc055469554935f7d1d338d34469601bb42d389ed0652ee499cc5fe",
-    "bin/alisa-standalone": "ca06051b77f7a23499bff8c63b809a618042e275be1fa7bc3c4c21f0e0641d02",
+    "bin/alisa-standalone": "26e324ce2a9852db26705412870686f8f64a795b3256029eaef36e8018fe48e4",
     "licenses/opus-COPYING": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
     "licenses/webrtc-spl-sqrt-LICENSE": "41d791701e3e1c1073470403de7e342442d1e6a2af72681023b13a2f45f2125c",
     "licenses/webrtc-ooura-LICENSE": "25b7731b70c77ecd5f3bb19303fbaa99be18860f81d44f71da670fdcd04829db",

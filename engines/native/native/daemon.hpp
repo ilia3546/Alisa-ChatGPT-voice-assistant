@@ -20,8 +20,10 @@ class VoiceDaemon {
     std::unique_ptr<station_wake::SplitWake> split_wake;
     bool stock_idle=false,stock_interrupted=false,awaiting_voice_ready=false;
     static constexpr const char *wake_indicator_frame="F 154 154 0 154 154 0 154 154 0\n";
+    std::string error_indicator_frame="F 154 0 0 154 0 0 154 0 0\n";
     std::string split_wake_word;
     std::vector<std::string> listening_frames,thinking_frames,speaking_frames;
+    int animation_frame_ms=20;
     std::shared_ptr<VoiceCall> call;
     std::shared_ptr<Child> indicator;
     std::mutex mutex;std::condition_variable changed;
@@ -29,12 +31,13 @@ class VoiceDaemon {
     std::atomic<bool> ending{false};std::string phase="idle",error;
     std::string led_style=indicator_environment_style();
     std::atomic<bool> preparing_cancel{false};unsigned long generation=0;
+    std::string external_failure;unsigned long external_failure_generation=0;
     json last_stats=json::object();unsigned int calls=0;
     bool can_open_split()const{
         return split_wake&&split_wake->ready()&&(!agent||agent->connected())&&stock_idle&&profile.microphone_enabled();
     }
     void yield_to_stock_locked(){
-        if(phase=="idle"&&requests.empty())return;
+        if(phase=="idle"&&requests.empty()&&!indicator)return;
         stock_interrupted=true;
         preparing_cancel=true;
         ++generation;
@@ -55,13 +58,50 @@ class VoiceDaemon {
         try{
             const char *device=split_wake?std::getenv("ALISA_PCM_DEVICE"):nullptr;
             PcmOutput pcm(device&&*device?device:"default");
-            for(int block=0;block<10;++block){
+            const auto cue_pcm=read_cue_pcm(base/"close-cue.pcm");
+            const int blocks=cue_pcm.empty()?10:static_cast<int>(cue_pcm.size()/1920);
+            for(int block=0;block<blocks;++block){
                 if(split_wake&&(preparing_cancel||stopping||ending))return;
+                if(!cue_pcm.empty()){
+                    pcm.write(cue_pcm.data()+block*1920,960);
+                    continue;
+                }
                 short samples[960*2];
                 mode_cue_block(false,block,samples);pcm.write(samples,960);
             }
             if(!split_wake||!preparing_cancel)pcm.drain();
         }catch(const std::exception &){}
+    }
+    bool feedback_owner_locked(unsigned long call_generation)const{
+        return call_generation==generation&&!stopping&&!ending&&
+            !stock_interrupted&&requests.empty()&&
+            (!split_wake||(stock_idle&&profile.microphone_enabled()));
+    }
+    bool feedback_current_locked(unsigned long call_generation)const{
+        return !preparing_cancel&&feedback_owner_locked(call_generation);
+    }
+    void error_feedback(unsigned long call_generation,const std::shared_ptr<Child> &light){
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(!light||!feedback_current_locked(call_generation))return;
+            phase="error";awaiting_voice_ready=false;
+            light->send(error_indicator_frame);
+        }
+        const auto deadline=Clock::now()+std::chrono::seconds(2);
+        auto current=[&]{std::lock_guard<std::mutex> lock(mutex);return feedback_current_locked(call_generation);};
+        try{
+            const char *device=std::getenv("ALISA_PCM_DEVICE");
+            PcmOutput pcm(device&&*device?device:"default");
+            for(int block=0;block<12;++block){
+                if(!current())return;
+                short samples[960*2];error_cue_block(block,samples);pcm.write(samples,960);
+            }
+            if(!current())return;
+            pcm.drain();
+        }catch(const std::exception &){}
+        std::unique_lock<std::mutex> lock(mutex);
+        while(Clock::now()<deadline&&feedback_current_locked(call_generation))
+            changed.wait_for(lock,std::chrono::milliseconds(20));
     }
     void run_calls(){
         while(!ending&&!stopping){
@@ -71,7 +111,7 @@ class VoiceDaemon {
                 changed.wait_for(lock,std::chrono::seconds(1),[&]{return !requests.empty()||ending||stopping;});
                 if(ending||stopping)break;if(requests.empty())continue;
                 request=std::move(requests.front());requests.pop_front();
-                phase="connecting";error.clear();last_stats=json::object();preparing_cancel=false;stock_interrupted=false;
+                phase="connecting";error.clear();last_stats=json::object();preparing_cancel=false;stock_interrupted=false;external_failure.clear();
             }
             std::string action=request.value("action",std::string());
             if(action=="close")continue;
@@ -79,6 +119,8 @@ class VoiceDaemon {
             std::shared_ptr<Child> light;
             std::shared_ptr<VoiceCall> active;
             bool ended_normally=false;
+            bool normal_hangup=false;
+            std::string failure_reason;
             const auto call_generation=request.value("_generation",0UL);
             const char *pcm_device=std::getenv("ALISA_PCM_DEVICE");
             const char *device=test_mode?"null":(pcm_device&&*pcm_device?pcm_device:"default");
@@ -93,7 +135,7 @@ class VoiceDaemon {
                 if(agent&&!agent->wait_acquire(&preparing_cancel))
                     throw std::runtime_error(preparing_cancel?"call_cancelled":"native_focus_not_ready");
                 auto still_current=[&]{std::lock_guard<std::mutex> lock(mutex);
-                    return call_generation==generation&&!stopping&&!ending;};
+                    return call_generation==generation&&!preparing_cancel&&!stopping&&!ending;};
                 if(!still_current())throw std::runtime_error("call_cancelled");
                 if(!test_mode){
                     light=std::make_shared<Child>();light->start({"sh",(base/"indicator.sh").string()},{});
@@ -128,7 +170,7 @@ class VoiceDaemon {
                 std::string id=entry["id"].get<std::string>();
                 options.connected=[this,call_generation,id]{
                     std::lock_guard<std::mutex> lock(mutex);
-                    if(call_generation!=generation||stopping||ending)return;
+                    if(call_generation!=generation||preparing_cancel||stopping||ending)return;
                     awaiting_voice_ready=false;
                     settings.begin_voice(id);
                     phase="active";
@@ -136,16 +178,21 @@ class VoiceDaemon {
                 options.update=[this,id,account](const json &values){settings.update(id,values,account);};
                 active=std::make_shared<VoiceCall>(options);
                 {std::lock_guard<std::mutex> lock(mutex);
-                    if(call_generation!=generation||(split_wake&&!can_open_split()))throw std::runtime_error("call_cancelled");
+                    if(call_generation!=generation||preparing_cancel||(split_wake&&!can_open_split()))throw std::runtime_error("call_cancelled");
                     call=active;phase="connecting";error.clear();++calls;}
                 json result=active->run(auth);
-                ended_normally=result.value("normal_hangup",false)&&result.value("success",false);
+                normal_hangup=result.value("normal_hangup",false);
+                ended_normally=normal_hangup&&result.value("success",false);
+                if(!normal_hangup&&!result.value("success",false))
+                    failure_reason=result.value("error",std::string("voice_connection_failed"));
                 {std::lock_guard<std::mutex> lock(mutex);last_stats=result;last_stats.erase("identity");
                     if(result.contains("error")&&!stock_interrupted)error=result["error"].get<std::string>();}
             }catch(const std::exception &exc){
                 std::string reason=safe_error(exc);
+                failure_reason=reason;
                 json diagnostic=json::object();
                 if(active){active->stop();diagnostic=active->stats();
+                    normal_hangup=diagnostic.value("normal_hangup",false);
                     diagnostic["success"]=false;diagnostic["error"]=reason;}
                 std::lock_guard<std::mutex> lock(mutex);
                 last_stats=std::move(diagnostic);
@@ -154,18 +201,31 @@ class VoiceDaemon {
             // Close an early-failed PeerConnection before returning the device
             // to Alice; no callbacks from this call should outlive cleanup.
             if(active)active->stop();
+            bool failed_call=false;
             {
-                std::lock_guard<std::mutex> lock(mutex);call.reset();indicator.reset();awaiting_voice_ready=false;
-                if(light&&!stock_interrupted)light->send("0\n");
+                std::lock_guard<std::mutex> lock(mutex);call.reset();awaiting_voice_ready=false;phase="stopping";
+                if(external_failure_generation==call_generation&&!external_failure.empty()&&!normal_hangup&&
+                   feedback_owner_locked(call_generation)){
+                    failure_reason=external_failure;error=failure_reason;preparing_cancel=false;
+                }
+                external_failure.clear();
+                failed_call=voice_failure_feedback(failure_reason,normal_hangup)&&feedback_current_locked(call_generation);
+                if(failed_call&&error.empty())error=failure_reason;
             }
             active.reset();
+            if(!test_mode&&failed_call)
+                error_feedback(call_generation,light);
+            {
+                std::lock_guard<std::mutex> lock(mutex);indicator.reset();
+                if(light&&!stock_interrupted)light->send("0\n");
+            }
             if(light)light->finish();
             if(indicator_reader.joinable())indicator_reader.join();
             if(agent)agent->idle();
             bool cue=false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                cue=requests.empty()&&(!split_wake||(ended_normally&&stock_idle&&!stock_interrupted));
+                cue=!failed_call&&requests.empty()&&(!split_wake||(ended_normally&&stock_idle&&!stock_interrupted));
                 phase=split_wake&&cue?"stopping":"idle";
             }
             if(cue)close_cue();
@@ -195,15 +255,21 @@ public:
             fs::copy_file(base/"focus-0.wav",runtime_directory/"focus-0.wav",fs::copy_options::overwrite_existing);
             split_wake_word=profile.wake_word(base);
             if(!split_wake_word.empty()){
-                if(profile.is_mini1()){
+                auto load_patterns=[this](auto parse,int duration){
+                    animation_frame_ms=duration;
                     const fs::path patterns="/system/vendor/quasar/ledpatterns";
                     std::ifstream listening(patterns/"alice_pro_listening.led");
                     std::ifstream thinking(patterns/"alice_pro_thinking.led");
                     std::ifstream speaking(patterns/"alice_pro_speaking.led");
-                    listening_frames=mini1_animation_frames(listening,false);
-                    thinking_frames=mini1_animation_frames(thinking,false);
-                    speaking_frames=mini1_animation_frames(speaking,true);
+                    listening_frames=parse(listening,false);
+                    thinking_frames=parse(thinking,false);
+                    speaking_frames=parse(speaking,true);
+                };
+                if(profile.is_mini1()){
+                    error_indicator_frame="P 154 0 0 154 0 0 154 0 0 154 0 0 154 0 0 154 0 0\n";
+                    load_patterns(mini1_animation_frames,20);
                 }
+                else load_patterns(lite1_animation_frames,40);
                 std::vector<std::string> detector_command;
                 if(split_wake_word=="jarvis"){
                     detector_command={(base/"bin/mini1-jarvis-detector").string(),
@@ -240,7 +306,7 @@ public:
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     bool speaking=call&&call->speaking();
-                    if(agent)agent->output_active(speaking);
+                    if(agent)agent->output_active(speaking||phase=="error");
                     if(indicator&&!stock_interrupted){
                         auto now=Clock::now();
                         if(phase=="active"&&call&&call->opened_by_local_wake()&&
@@ -248,11 +314,12 @@ public:
                             auto &frames=speaking?speaking_frames:(call->thinking()?thinking_frames:listening_frames);
                             if(!frames.empty())animation=&frames;
                         }
-                        if(awaiting_voice_ready)indicator->send(wake_indicator_frame);
+                        if(phase=="error")indicator->send(error_indicator_frame);
+                        else if(awaiting_voice_ready)indicator->send(wake_indicator_frame);
                         else if(animation){
                             if(animation!=previous_animation)animation_since=now;
                             auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now-animation_since).count();
-                            indicator->send((*animation)[(ms/20)%animation->size()]);
+                            indicator->send((*animation)[(ms/animation_frame_ms)%animation->size()]);
                         }
                         else indicator->send(indicator_frame(speaking,std::chrono::duration<double>(now.time_since_epoch()).count(),led_style));
                     }
@@ -260,7 +327,7 @@ public:
                         split_wake->arm(phase=="idle"&&requests.empty()&&stock_idle);
                 }
                 previous_animation=animation;
-                std::this_thread::sleep_for(std::chrono::milliseconds(animation?20:125));
+                std::this_thread::sleep_for(std::chrono::milliseconds(animation?animation_frame_ms:125));
             }
         });
     }
@@ -304,6 +371,14 @@ public:
             return {{"ok",true},{"led_style",led_style}};
         }
         if(action=="rename"){settings.rename(request.value("chat_id",std::string()),request.value("title",std::string()));return {{"ok",true}};}
+        if(action=="vpn-failed"){
+            std::lock_guard<std::mutex> lock(mutex);
+            if((phase!="connecting"&&phase!="active")||preparing_cancel||
+               !feedback_owner_locked(generation))return {{"ok",true},{"ignored",true}};
+            external_failure="vpn_unavailable";external_failure_generation=generation;
+            preparing_cancel=true;if(call)call->stop();changed.notify_all();
+            return {{"ok",true}};
+        }
         if(action!="open"&&action!="new"&&action!="close"&&action!="previous"&&action!="select")throw std::runtime_error("unknown_action");
         std::lock_guard<std::mutex> lock(mutex);
         if(action=="open"&&(phase=="connecting"||phase=="active"))return {{"ok",true},{"already_open",true}};
