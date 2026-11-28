@@ -103,7 +103,6 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
 #endif
     std::atomic<bool> open_cue_played{false};
     std::atomic<bool> stock_cue_played{false};
-    std::atomic<bool> waiting_for_user{false};
     std::atomic<bool> microphone_started{false};
     std::atomic<unsigned int> microphone_frames{0},microphone_nonzero{0},muted_frames{0};
     std::map<int,unsigned int> sample_sizes;
@@ -192,7 +191,6 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
                                 reply_announced=false;
                                 is_thinking=true;
                             }
-                            waiting_for_user=false;
                         }
                         if(msg.contains("id")&&(caption_role=="assistant"||caption_role=="user")){
                             identity["parent_message_id"]=msg["id"];updates["parent_message_id"]=msg["id"];
@@ -305,7 +303,7 @@ class VoiceCall:public std::enable_shared_from_this<VoiceCall> {
         pc->setLocalDescription();
     }
 public:
-    explicit VoiceCall(CallOptions settings):options(std::move(settings)),waiting_for_user(options.local_wake){
+    explicit VoiceCall(CallOptions settings):options(std::move(settings)){
 #ifdef ALISA_USE_NETEQ
         neteq.reset(alisa_neteq_create(80,600,-1));if(!neteq)throw std::runtime_error("neteq_init_failed");
 #endif
@@ -315,13 +313,11 @@ public:
     bool thinking()const{return is_thinking;}
     bool opened_by_local_wake()const{return options.local_wake;}
     void check(){
-        waiting_for_user=false;
         relay_text("Проверка автономного клиента на колонке. Ответь только: автономный режим готов.");
     }
-    void interrupt(bool only_before_user_turn=false){
+    void interrupt(){
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if(only_before_user_turn&&!waiting_for_user)return;
             ++interruptions;
             flush_output=true;
             quiet_until=Clock::now()+std::chrono::milliseconds(150);
@@ -351,7 +347,6 @@ public:
             {"loop_overruns",loop_overruns.load()},{"max_encode_us",max_encode_us.load()},{"max_write_us",max_write_us.load()},
             {"open_cue_played",open_cue_played.load()},
             {"stock_cue_played",stock_cue_played.load()},
-            {"waiting_for_user",waiting_for_user.load()},
             {"identity_shapes",identity_shapes},{"rss_kib",rss_kib()}};
         result["server_close"]=server_state.close;result["last_server_state"]=server_state.last_state;
         result["normal_hangup"]=server_state.normal_hangup;
@@ -474,7 +469,6 @@ public:
         if(normal_hangup)return finish(output.underruns);
         auto start=Clock::now(),tick=start;
         const auto cue_tail_until=options.local_wake?start+std::chrono::milliseconds(80):start;
-        bool stopped_opening_reply=false;
         bool asked=false;bool starving=false;
 #ifndef ALISA_USE_NETEQ
         SpeechTempo tempo;bool tail_flushed=false;
@@ -531,7 +525,7 @@ public:
                 unsigned int encode_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-encode_start).count();
                 max_encode_us=std::max(max_encode_us.load(),encode_us);
                 if(size>0&&!normal_hangup&&track->isOpen()){
-                    if(waiting_for_user&&!microphone_started&&microphone_nonzero)microphone_started=true;
+                    if(options.local_wake&&!microphone_started&&microphone_nonzero)microphone_started=true;
                     rtp_config->timestamp+=960;
                     track->send(reinterpret_cast<const rtc::byte *>(encoded),static_cast<size_t>(size));++sent;
                 }
@@ -597,14 +591,6 @@ public:
             if(sound)++nonzero;
             int peak=0;long long power=0;
             for(short value:samples){peak=std::max(peak,std::abs(int(value)));power+=int(value)*int(value);}
-            if(waiting_for_user){
-                if(power>1920LL*128*128&&!stopped_opening_reply&&dc->isOpen()&&!normal_hangup){
-                    stopped_opening_reply=true;
-                    interrupt(true);
-                }
-                std::fill(std::begin(samples),std::end(samples),0);
-                peak=0;power=0;
-            }
             if(power>1920LL*128*128){
                 last_speech=Clock::now();
                 ++audible_blocks;
